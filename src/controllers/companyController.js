@@ -179,8 +179,9 @@ exports.createCompany = async (req, res) => {
       });
     }
 
-    // Auto-create Company Admin User Account if adminEmail does not exist as user
-    let adminUser = await User.findOne({ email: adminEmail.toLowerCase() });
+    // Auto-create Company Admin User Account if adminEmail does not exist as user in this company
+    const cleanEmail = adminEmail.toLowerCase().trim();
+    let adminUser = await User.findOne({ email: cleanEmail, companyId: newCompany._id });
     let tempPassword = null;
 
     if (!adminUser) {

@@ -104,11 +104,32 @@ async function backfillUnassignedRecords() {
 }
 
 /**
+ * Ensures MongoDB indexes support multi-tenancy:
+ * Same email can exist across different companies, but is strictly unique within the same company.
+ */
+async function ensureCompoundUserIndex() {
+  try {
+    const indexes = await User.collection.indexes();
+    const hasGlobalEmailUnique = indexes.some(idx => idx.name === 'email_1' && idx.unique);
+    if (hasGlobalEmailUnique) {
+      console.log('🔄 Dropping legacy global email_1 unique index to allow same email across different companies...');
+      await User.collection.dropIndex('email_1');
+      console.log('✅ Dropped legacy email_1 index.');
+    }
+    await User.collection.createIndex({ email: 1, companyId: 1 }, { unique: true, background: true });
+  } catch (err) {
+    console.warn('⚠️ User index migration warning (safe to ignore):', err.message);
+  }
+}
+
+/**
  * Seeds default initial Superadmin data on server startup.
  * Idempotent — safe to run on every server start.
  */
 async function seedDefaults() {
   try {
+    await ensureCompoundUserIndex();
+
     const SUPERADMIN_EMAIL = process.env.SUPERADMIN_EMAIL;
     const SUPERADMIN_PASSWORD = process.env.SUPERADMIN_PASSWORD;
     const SUPERADMIN_NAME = process.env.SUPERADMIN_NAME || 'Super Admin';
