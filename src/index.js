@@ -18,6 +18,7 @@ const companyRoutes = require('./routes/companyRoutes');
 const websiteRoutes = require('./routes/websiteRoutes');
 const documentRequestRoutes = require('./routes/documentRequestRoutes');
 const subscriptionRoutes = require('./routes/subscriptionRoutes');
+const crmLeadRoutes = require('./routes/crmLeadRoutes');
 const seedDefaults = require('./utils/seeder');
 
 // Configure CORS options
@@ -85,6 +86,7 @@ app.use('/api/documents', documentRequestRoutes);
 app.use('/api/document', documentRequestRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/subscription', subscriptionRoutes);
+app.use('/api/crm-leads', crmLeadRoutes);
 
 // Root API Health Check
 app.get('/', (req, res) => {

@@ -113,12 +113,16 @@ async function seedDefaults() {
     const SUPERADMIN_PASSWORD = process.env.SUPERADMIN_PASSWORD;
     const SUPERADMIN_NAME = process.env.SUPERADMIN_NAME || 'Super Admin';
 
-    // 1. Delete legacy superadmin emails explicitly: do not keep admin@hutechsolutions.in or old pravat@hutechsolutions.com
-    await User.deleteMany({ email: { $in: ['admin@hutechsolutions.in', 'pravat@hutechsolutions.com'] } });
+    const cleanEmail = SUPERADMIN_EMAIL ? SUPERADMIN_EMAIL.toLowerCase().trim() : '';
+
+    // 1. Delete legacy superadmin emails explicitly: do not keep admin@hutechsolutions.in
+    const legacyEmails = ['admin@hutechsolutions.in', 'admin@hutechsolutions.com'].filter(e => e !== cleanEmail);
+    if (legacyEmails.length > 0) {
+      await User.deleteMany({ email: { $in: legacyEmails } });
+    }
 
     // 2. Ensure superadmin exists with secure credentials from environment variables
-    if (SUPERADMIN_EMAIL && SUPERADMIN_PASSWORD) {
-      const cleanEmail = SUPERADMIN_EMAIL.toLowerCase().trim();
+    if (cleanEmail && SUPERADMIN_PASSWORD) {
       const hashedPassword = await bcrypt.hash(SUPERADMIN_PASSWORD, 10);
       let superAdmin = await User.findOne({ email: cleanEmail });
 
@@ -143,6 +147,7 @@ async function seedDefaults() {
         superAdmin.status = 'active';
         superAdmin.inviteAccepted = true;
         superAdmin.mustChangePassword = false;
+        // Do not touch or reset mfaEnabled / mfaSecret so existing Google Authenticator stays permanently configured!
         await superAdmin.save();
       }
     }
