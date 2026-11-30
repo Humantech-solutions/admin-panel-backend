@@ -8,7 +8,8 @@ const userSchema = new mongoose.Schema({
   email: {
     type: String,
     required: true,
-    unique: true
+    trim: true,
+    lowercase: true
   },
   password: {
     type: String,
@@ -53,6 +54,9 @@ const userSchema = new mongoose.Schema({
   }
 }, { timestamps: true });
 
+// Compound unique index: Same email can exist in different companies,
+// but within the same company, duplicate emails are strictly prohibited.
+userSchema.index({ email: 1, companyId: 1 }, { unique: true });
 userSchema.index({ companyId: 1 });
 userSchema.index({ email: 1, role: 1 });
 

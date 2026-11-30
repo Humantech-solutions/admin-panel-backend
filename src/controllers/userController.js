@@ -84,12 +84,6 @@ exports.createUser = async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid role for this context" });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
-    const existingUser = await User.findOne({ email: cleanEmail });
-    if (existingUser) {
-      return res.status(400).json({ success: false, message: "User already exists with this email" });
-    }
-
     // Resolve companyId: company_admin always assigns their own companyId; superadmin can pass companyId
     let targetCompanyId = null;
     let companyName = "Hutech Solutions Platform";
@@ -111,6 +105,18 @@ exports.createUser = async (req, res) => {
     if (targetCompanyId) {
       const comp = await Company.findById(targetCompanyId);
       if (comp) companyName = comp.name;
+    }
+
+    // Check if user already exists in the SAME company
+    const cleanEmail = email.toLowerCase().trim();
+    const existingUser = await User.findOne({ email: cleanEmail, companyId: targetCompanyId });
+    if (existingUser) {
+      return res.status(400).json({
+        success: false,
+        message: targetCompanyId
+          ? `User with email '${cleanEmail}' already exists in this company.`
+          : `Platform user with email '${cleanEmail}' already exists.`
+      });
     }
 
     // 1. Generate temporary password & hash
@@ -261,13 +267,22 @@ exports.updateUser = async (req, res) => {
       userToEdit.name = name.trim();
     }
 
-    // Update email if provided (with uniqueness check)
+    // Update email if provided (with company-level uniqueness check)
     if (email && typeof email === 'string' && email.trim()) {
       const cleanEmail = email.toLowerCase().trim();
       if (cleanEmail !== userToEdit.email) {
-        const existing = await User.findOne({ email: cleanEmail, _id: { $ne: userToEdit._id } });
+        const existing = await User.findOne({
+          email: cleanEmail,
+          companyId: userToEdit.companyId,
+          _id: { $ne: userToEdit._id }
+        });
         if (existing) {
-          return res.status(400).json({ success: false, message: "Another user already exists with this email address" });
+          return res.status(400).json({
+            success: false,
+            message: userToEdit.companyId
+              ? `Another user with email '${cleanEmail}' already exists in this company.`
+              : `Another platform user with email '${cleanEmail}' already exists.`
+          });
         }
         userToEdit.email = cleanEmail;
       }

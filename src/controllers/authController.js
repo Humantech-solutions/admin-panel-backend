@@ -77,15 +77,30 @@ exports.register = async (req, res) => {
 // LOGIN (Step 1 of MFA)
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, companyId } = req.body;
+    const cleanEmail = email ? email.toLowerCase().trim() : '';
 
-    const user = await User.findOne({ email });
-    if (!user) {
+    const candidateQuery = { email: cleanEmail };
+    if (companyId) {
+      candidateQuery.companyId = companyId;
+    }
+
+    const matchingUsers = await User.find(candidateQuery);
+    if (!matchingUsers || matchingUsers.length === 0) {
       return res.status(400).json({ success: false, message: "Incorrect Email ID or Password" });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
+    // Support same email existing across different companies by matching password
+    let user = null;
+    for (const candidate of matchingUsers) {
+      const isMatch = await bcrypt.compare(password, candidate.password);
+      if (isMatch) {
+        user = candidate;
+        break;
+      }
+    }
+
+    if (!user) {
       return res.status(400).json({ success: false, message: "Incorrect Email ID or Password" });
     }
 
