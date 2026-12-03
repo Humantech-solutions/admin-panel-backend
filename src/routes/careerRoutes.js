@@ -10,6 +10,7 @@ router.post('/brochure', careerController.submitBrochureRequest);
 
 // Protected routes for admin
 router.get('/all', authMiddleware, careerController.getAllApplications);
+router.post('/:id/analyze', authMiddleware, careerController.analyzeApplication);
 router.get('/:id', authMiddleware, careerController.getApplicationById);
 
 module.exports = router;

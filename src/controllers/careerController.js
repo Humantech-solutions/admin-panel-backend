@@ -3,6 +3,7 @@ const Company = require('../models/companyModel');
 const { sendEmail } = require('../utils/emailUtil');
 const { resolveCompanyAndWebsite } = require('../utils/resolverUtil');
 const { resolveHierarchyAndScopeFilter } = require('../utils/permissionUtil');
+const { analyzeApplication: analyzeResume, AnalysisError } = require('../services/resumeAnalysisService');
 
 // SUBMIT APPLICATION
 exports.submitApplication = async (req, res) => {
@@ -284,3 +285,25 @@ exports.getApplicationById = async (req, res) => {
   }
 };
 
+
+// AI ANALYSIS: resume vs job description (same tenant isolation as the list)
+exports.analyzeApplication = async (req, res) => {
+  try {
+    const filterRes = await resolveHierarchyAndScopeFilter(req, res);
+    if (!filterRes.success) return;
+
+    const application = await Career.findOne({ $and: [{ _id: req.params.id }, filterRes.filter] }).lean();
+    if (!application) {
+      return res.status(404).json({ success: false, message: "Application not found" });
+    }
+
+    const analysis = await analyzeResume(application, req.body?.jobSlug);
+    res.json({ success: true, analysis });
+  } catch (error) {
+    if (error instanceof AnalysisError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    console.error("Analysis error:", error);
+    res.status(500).json({ success: false, message: "Server error analysing application" });
+  }
+};
