@@ -13,6 +13,21 @@ const MFA_SECRET = process.env.MFA_JWT_SECRET || "mfatempsecretkey";
 const Company = require('../models/companyModel');
 const Website = require('../models/websiteModel');
 
+const isValidBase32Secret = (secret) =>
+  typeof secret === 'string' && /^[A-Z2-7]{16,}=*$/i.test(secret.trim());
+
+async function getOrCreateMfaSetupQr(user) {
+  let secret = user.mfaSecret;
+  if (!isValidBase32Secret(secret)) {
+    secret = otplib.generateSecret();
+    user.mfaSecret = secret;
+    await user.save();
+  }
+  const service = process.env.MFA_SERVICE_NAME || "Hutech Admin";
+  const otpauth = `otpauth://totp/${encodeURIComponent(service)}:${encodeURIComponent(user.email)}?secret=${secret}&issuer=${encodeURIComponent(service)}`;
+  return qrcode.toDataURL(otpauth, { errorCorrectionLevel: 'H', margin: 4, width: 300 });
+}
+
 // Helper to resolve unique slug
 async function resolveUniqueSlug(base, Model) {
   const slugBase = base
@@ -91,8 +106,15 @@ exports.login = async (req, res) => {
     }
 
     // Support same email existing across different companies by matching password
+    // Check platform-level accounts (companyId: null) first when companyId is not specified
+    const sortedCandidates = [...matchingUsers].sort((a, b) => {
+      if (!a.companyId && b.companyId) return -1;
+      if (a.companyId && !b.companyId) return 1;
+      return 0;
+    });
+
     let user = null;
-    for (const candidate of matchingUsers) {
+    for (const candidate of sortedCandidates) {
       const isMatch = await bcrypt.compare(password, candidate.password);
       if (isMatch) {
         user = candidate;
@@ -117,15 +139,9 @@ exports.login = async (req, res) => {
       });
     }
 
-    if (!user.mfaEnabled) {
-      console.log("MFA setup required for user. Generating secret...");
-      const secret = otplib.generateSecret();
-      const service = "Hutech Admin";
-      const otpauth = `otpauth://totp/${encodeURIComponent(service)}:${encodeURIComponent(user.email)}?secret=${secret}&issuer=${encodeURIComponent(service)}`;
-      
-      const qrCodeUrl = await qrcode.toDataURL(otpauth, { errorCorrectionLevel: 'H', margin: 4, width: 300 });
-      user.mfaSecret = secret;
-      await user.save();
+    if (!user.mfaEnabled || !isValidBase32Secret(user.mfaSecret)) {
+      console.log("MFA setup required for user. Generating or reusing setup QR...");
+      const qrCodeUrl = await getOrCreateMfaSetupQr(user);
 
       return res.json({
         success: true,
@@ -242,7 +258,7 @@ exports.resetMfaQr = async (req, res) => {
     // Generate new MFA Secret
     console.log("Generating new MFA secret for:", user.email);
     const secret = otplib.generateSecret();
-    const service = "Hutech Admin";
+    const service = process.env.MFA_SERVICE_NAME || "Hutech Admin";
     const otpauth = `otpauth://totp/${encodeURIComponent(service)}:${encodeURIComponent(user.email)}?secret=${secret}&issuer=${encodeURIComponent(service)}`;
     const qrCodeUrl = await qrcode.toDataURL(otpauth, { errorCorrectionLevel: 'H', margin: 4, width: 300 });
     
@@ -322,7 +338,7 @@ exports.verifyMfa = async (req, res) => {
     // Check if it matches Google Authenticator (TOTP)
     if (!isValid && user.mfaSecret) {
       try {
-        const verifyResult = await otplib.verify({ token: cleanOtp, secret: user.mfaSecret });
+        const verifyResult = await otplib.verify({ token: cleanOtp, secret: user.mfaSecret, epochTolerance: 30 });
         isValid = Boolean(verifyResult && verifyResult.valid);
       } catch (err) {
         // If mfaSecret is malformed (e.g. from earlier Email OTP experiment), otplib throws an error.
@@ -447,20 +463,16 @@ exports.changePasswordTemp = async (req, res) => {
       user.inviteAccepted = true;
     }
 
-    let qrCodeUrl = null;
-    if (!user.mfaEnabled) {
-      const secret = otplib.generateSecret();
-      const service = "Hutech Admin";
-      const otpauth = `otpauth://totp/${encodeURIComponent(service)}:${encodeURIComponent(user.email)}?secret=${secret}&issuer=${encodeURIComponent(service)}`;
-      qrCodeUrl = await qrcode.toDataURL(otpauth, { errorCorrectionLevel: 'H', margin: 4, width: 300 });
-      user.mfaSecret = secret;
-    }
-
     await user.save();
+
+    let qrCodeUrl = null;
+    if (!user.mfaEnabled || !isValidBase32Secret(user.mfaSecret)) {
+      qrCodeUrl = await getOrCreateMfaSetupQr(user);
+    }
 
     res.json({ 
       success: true, 
-      mfaSetupRequired: !user.mfaEnabled,
+      mfaSetupRequired: Boolean(qrCodeUrl),
       qrCodeUrl,
       mfaToken
     });
@@ -630,7 +642,9 @@ exports.forgotPassword = async (req, res) => {
       return res.status(400).json({ success: false, message: "Email is required" });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const cleanEmail = email.toLowerCase().trim();
+    const candidates = await User.find({ email: cleanEmail });
+    const user = candidates.find(u => !u.companyId) || candidates.find(u => u.mfaEnabled) || candidates[0];
     if (!user) {
       // Return success anyway to prevent email enumeration
       return res.json({ success: true, mfaRequired: true, message: "If this email is registered, please authenticate to reset your password.", mfaEnabled: false });

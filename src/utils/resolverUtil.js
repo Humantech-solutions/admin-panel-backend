@@ -34,8 +34,8 @@ async function resolveCompanyAndWebsite(body = {}, req = {}) {
     company = await Company.findById(companyId);
   }
 
-  // 3. Resolve by string slug/name identifier or URL (project, website, websiteSlug, company, companySlug, url, siteUrl)
-  const candidateSlug = (websiteSlug || websiteParam || project || companySlug || companyParam || body.url || body.siteUrl || body.websiteUrl || '').toLowerCase().trim();
+  // 3. Resolve by string slug/name identifier or URL (project, website, websiteSlug, company, companySlug, url, siteUrl, pageUrl)
+  const candidateSlug = (websiteSlug || websiteParam || project || companySlug || companyParam || body.url || body.siteUrl || body.websiteUrl || body.pageUrl || '').toLowerCase().trim();
 
   if (candidateSlug && (!company || !website)) {
     // Extract hostname if candidate looks like a URL
@@ -52,12 +52,23 @@ async function resolveCompanyAndWebsite(body = {}, req = {}) {
 
     // Search Website model by slug or url first
     if (!website) {
+      const cleanRegex = candidateSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const webQuery = [{ slug: candidateSlug }, { url: candidateSlug }];
       if (candidateHost) {
-        webQuery.push({ url: { $regex: candidateHost, $options: 'i' } });
+        const cleanHost = candidateHost.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        webQuery.push({ url: { $regex: cleanHost, $options: 'i' } });
       }
 
-      const foundWeb = await Website.findOne({ $or: webQuery }).populate('companyId');
+      let foundWeb = await Website.findOne({ $or: webQuery }).populate('companyId');
+      if (!foundWeb && cleanRegex && !['all', 'default'].includes(candidateSlug)) {
+        foundWeb = await Website.findOne({
+          $or: [
+            { slug: { $regex: `^${cleanRegex}`, $options: 'i' } },
+            { name: { $regex: `^${cleanRegex}$`, $options: 'i' } },
+            ...(candidateSlug.length >= 4 ? [{ url: { $regex: cleanRegex, $options: 'i' } }] : [])
+          ]
+        }).populate('companyId');
+      }
       if (foundWeb) {
         website = foundWeb;
         if (foundWeb.companyId) {

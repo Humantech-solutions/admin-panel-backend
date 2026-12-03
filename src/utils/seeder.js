@@ -136,18 +136,18 @@ async function seedDefaults() {
 
     const cleanEmail = SUPERADMIN_EMAIL ? SUPERADMIN_EMAIL.toLowerCase().trim() : '';
 
-    // 1. Delete legacy superadmin emails explicitly: do not keep admin@hutechsolutions.in
+    // 1. Delete legacy superadmin emails explicitly (platform-level only): do not keep admin@hutechsolutions.in
     const legacyEmails = ['admin@hutechsolutions.in', 'admin@hutechsolutions.com'].filter(e => e !== cleanEmail);
     if (legacyEmails.length > 0) {
-      await User.deleteMany({ email: { $in: legacyEmails } });
+      await User.deleteMany({ email: { $in: legacyEmails }, companyId: null });
     }
 
     // 2. Ensure superadmin exists with secure credentials from environment variables
     if (cleanEmail && SUPERADMIN_PASSWORD) {
-      const hashedPassword = await bcrypt.hash(SUPERADMIN_PASSWORD, 10);
-      let superAdmin = await User.findOne({ email: cleanEmail });
+      let superAdmin = await User.findOne({ email: cleanEmail, companyId: null });
 
       if (!superAdmin) {
+        const hashedPassword = await bcrypt.hash(SUPERADMIN_PASSWORD, 10);
         console.log(`🌱 Seeding default Superadmin user (${cleanEmail})...`);
         await User.create({
           name: SUPERADMIN_NAME,
@@ -162,14 +162,36 @@ async function seedDefaults() {
         });
         console.log('✅ Default Superadmin seeded successfully!');
       } else {
-        superAdmin.password = hashedPassword;
-        superAdmin.role = 'superadmin';
-        superAdmin.companyId = null;
-        superAdmin.status = 'active';
-        superAdmin.inviteAccepted = true;
-        superAdmin.mustChangePassword = false;
+        let modified = false;
+        const passwordMatches = superAdmin.password && await bcrypt.compare(SUPERADMIN_PASSWORD, superAdmin.password);
+        if (!passwordMatches) {
+          superAdmin.password = await bcrypt.hash(SUPERADMIN_PASSWORD, 10);
+          modified = true;
+        }
+        if (superAdmin.role !== 'superadmin') {
+          superAdmin.role = 'superadmin';
+          modified = true;
+        }
+        if (superAdmin.companyId !== null) {
+          superAdmin.companyId = null;
+          modified = true;
+        }
+        if (superAdmin.status !== 'active') {
+          superAdmin.status = 'active';
+          modified = true;
+        }
+        if (!superAdmin.inviteAccepted) {
+          superAdmin.inviteAccepted = true;
+          modified = true;
+        }
+        if (superAdmin.mustChangePassword) {
+          superAdmin.mustChangePassword = false;
+          modified = true;
+        }
         // Do not touch or reset mfaEnabled / mfaSecret so existing Google Authenticator stays permanently configured!
-        await superAdmin.save();
+        if (modified) {
+          await superAdmin.save();
+        }
       }
     }
 
@@ -177,7 +199,11 @@ async function seedDefaults() {
     await User.updateMany(
       {
         mustChangePassword: false,
-        status: { $ne: 'inactive' }
+        status: { $ne: 'inactive' },
+        $or: [
+          { status: { $ne: 'active' } },
+          { inviteAccepted: { $ne: true } }
+        ]
       },
       {
         $set: { status: 'active', inviteAccepted: true }
