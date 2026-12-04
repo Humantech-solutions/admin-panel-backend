@@ -271,10 +271,15 @@ exports.getAllApplications = async (req, res) => {
   }
 };
 
-// GET SINGLE APPLICATION
+// GET SINGLE APPLICATION (same tenant isolation as the list)
 exports.getApplicationById = async (req, res) => {
   try {
-    const application = await Career.findById(req.params.id).populate('companyId', 'name slug').lean();
+    const filterRes = await resolveHierarchyAndScopeFilter(req, res);
+    if (!filterRes.success) return;
+
+    const application = await Career.findOne({ $and: [{ _id: req.params.id }, filterRes.filter] })
+      .populate('companyId', 'name slug')
+      .lean();
     if (!application) {
       return res.status(404).json({ success: false, message: "Application not found" });
     }

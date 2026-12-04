@@ -348,6 +348,10 @@ async function analyzeApplication(application, requestedSlug) {
   const text = await extractText(await loadResumeBuffer(application.resume));
   const jobs = await getJobs();
   const job = findJob(application, requestedSlug, jobs);
+  // A role the recruiter picked must not be silently swapped for another one.
+  if (requestedSlug && !job) {
+    throw new AnalysisError('The selected job opening is no longer available. Pick another role.', 404);
+  }
   const result = await analyzeText(job || bestJob(text, jobs), text);
   return { ...result, availableJobs: listJobs(jobs), autoSelectedJob: !job };
 }
