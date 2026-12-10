@@ -3,6 +3,7 @@ const Career = require('../models/careerModel');
 const { sendEmail } = require('../utils/emailUtil');
 const { resolveCompanyAndWebsite } = require('../utils/resolverUtil');
 const { resolveHierarchyAndScopeFilter } = require('../utils/permissionUtil');
+const { resolveContactCategory } = require('../utils/categoryUtil');
 
 // SUBMIT CONTACT FORM
 exports.submitContact = async (req, res) => {
@@ -28,7 +29,7 @@ exports.submitContact = async (req, res) => {
       message: message || 'Inquiry submitted from website contact form.',
       pageTitle,
       pageUrl,
-      category: category || 'Contact',
+      category: resolveContactCategory(category, pageUrl),
       companyId: resolved.companyId,
       websiteId: resolved.websiteId
     });
