@@ -4,7 +4,7 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "nodemon src/index.js",
+    "dev": "node --watch src/index.js",
     "encrypt-pass": "node -e \"const { encrypt } = require('./src/utils/cryptoUtil'); const p = process.argv[1]; if(!p) { console.log('Usage: npm run encrypt-pass \\\"your_password\\\"'); process.exit(1); } console.log('\\nEncrypted Password:\\n' + encrypt(p) + '\\n');\""
   },
   "keywords": [],
@@ -19,14 +19,11 @@
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
     "mammoth": "^1.13.0",
-    "mongoose": "^8.11.0",
+    "mongoose": "^9.13.4",
     "multer": "^2.2.0",
-    "nodemailer": "^8.0.4",
+    "nodemailer": "^10.6.6",
     "otplib": "^13.4.0",
     "pdf-parse": "^1.1.1",
     "qrcode": "^1.5.4"
-  },
-  "devDependencies": {
-    "nodemon": "^3.1.14"
   }
 }
