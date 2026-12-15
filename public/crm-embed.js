@@ -295,6 +295,8 @@
               phone: extracted.phone,
               subject: extracted.subject,
               message: extracted.message,
+              // Which Contact Form page this goes to. Empty = server reads page URL.
+              category: form.getAttribute('data-crm-category') || (form.closest('footer') ? 'Footer' : ''),
               ...context
             })
           };

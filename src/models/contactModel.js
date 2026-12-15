@@ -36,7 +36,7 @@ const contactSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['New', 'Contacted', 'Closed'],
+    enum: ['New', 'Contacted', 'Followup', 'Closed'],
     default: 'New'
   },
   companyId: {
