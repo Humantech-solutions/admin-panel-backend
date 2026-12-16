@@ -229,3 +229,62 @@ exports.updateStatus = async (req, res) => {
     res.status(500).json({ success: false, message: "Server error updating status" });
   }
 };
+
+// SEND A MANUAL EMAIL TO AN INQUIRY SENDER
+exports.sendContactEmail = async (req, res) => {
+  try {
+    const subject = String(req.body.subject || '').trim();
+    const message = String(req.body.message || '').trim();
+
+    if (!subject || !message) {
+      return res.status(400).json({ success: false, message: 'Subject and message are required.' });
+    }
+
+    // Only records inside the user's own scope can be emailed
+    const filterRes = await resolveHierarchyAndScopeFilter(req, res);
+    if (!filterRes.success) return;
+    const query = { $and: [{ _id: req.params.id }, filterRes.filter] };
+
+    // The Career category can list job applications alongside contacts
+    let record = await Contact.findOne(query).lean();
+    const isCareer = !record;
+    if (isCareer) record = await Career.findOne(query).lean();
+
+    if (!record) {
+      return res.status(404).json({ success: false, message: 'Inquiry not found.' });
+    }
+
+    // Recipient comes from the database, never from the request
+    if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(record.email || '')) {
+      return res.status(400).json({ success: false, message: 'This inquiry has no valid email address.' });
+    }
+
+    const resolved = await resolveCompanyAndWebsite({
+      companyId: record.companyId || req.user.companyId,
+      websiteId: record.websiteId
+    });
+
+    const safeMessage = message
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\r?\n/g, '<br>');
+
+    const result = await sendEmail({
+      to: record.email,
+      subject,
+      fromName: resolved.fromEmailName,
+      smtpConfig: isCareer ? resolved.careersSmtp : resolved.contactSmtp,
+      html: `<div style="font-family: 'Segoe UI', Tahoma, sans-serif; font-size: 15px; line-height: 1.6; color: #333;">${safeMessage}</div>`
+    });
+
+    if (!result.success) {
+      return res.status(502).json({ success: false, message: 'Mail server rejected the email. Check SMTP settings.' });
+    }
+
+    res.json({ success: true, message: 'Email sent.' });
+  } catch (error) {
+    console.error("Send email error:", error);
+    res.status(500).json({ success: false, message: "Server error sending email" });
+  }
+};
