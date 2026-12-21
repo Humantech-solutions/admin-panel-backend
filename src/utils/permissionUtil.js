@@ -16,6 +16,10 @@ exports.getHierarchyFilter = (req, res) => {
     return { success: false, statusCode: 401, message: 'Unauthorized' };
   }
 
+  if (req.user.role === 'company_sales') {
+    return { success: false, statusCode: 403, message: 'Access denied for Sales role.' };
+  }
+
   if (['superadmin', 'super_user', 'super_editor', 'super_viewer'].includes(req.user.role)) {
     return { success: true, filter };
   }

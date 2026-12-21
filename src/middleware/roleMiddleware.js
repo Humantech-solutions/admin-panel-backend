@@ -25,4 +25,32 @@ const requireSuperAdminOrSuperUser = (req, res, next) => {
   });
 };
 
-module.exports = { requireEditAccess, requireAdminAccess, requireSuperAdminOrSuperUser };
+const requireSalesAccess = (req, res, next) => {
+  const role = req.user?.role;
+  if (role === 'company_sales') {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    message: 'Sales employee access required.'
+  });
+};
+
+const requireSalesOrAdminAccess = (req, res, next) => {
+  const role = req.user?.role;
+  if (['company_sales', 'company_admin', 'superadmin', 'super_user'].includes(role)) {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    message: 'Access denied: Sales or Admin permissions required.'
+  });
+};
+
+module.exports = {
+  requireEditAccess,
+  requireAdminAccess,
+  requireSuperAdminOrSuperUser,
+  requireSalesAccess,
+  requireSalesOrAdminAccess,
+};

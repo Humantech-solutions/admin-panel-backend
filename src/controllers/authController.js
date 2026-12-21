@@ -126,6 +126,13 @@ exports.login = async (req, res) => {
       return res.status(400).json({ success: false, message: "Incorrect Email ID or Password" });
     }
 
+    if (user.status === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact your administrator."
+      });
+    }
+
     // Generate temporary token for MFA/Password step
     console.log("Generating temp MFA token for email:", user.email);
     const mfaToken = jwt.sign({ id: user._id, email: user.email }, MFA_SECRET, { expiresIn: '15m' });
@@ -180,6 +187,13 @@ exports.sendEmailOtp = async (req, res) => {
 
     if (!user) {
       return res.status(400).json({ success: false, message: "User not found" });
+    }
+
+    if (user.status === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact your administrator."
+      });
     }
 
     // Generate 6-digit Email OTP
@@ -245,6 +259,13 @@ exports.resetMfaQr = async (req, res) => {
 
     if (!user) {
       return res.status(400).json({ success: false, message: "User not found" });
+    }
+
+    if (user.status === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact your administrator."
+      });
     }
 
     const cleanOtp = String(otp).trim();
@@ -330,6 +351,13 @@ exports.verifyMfa = async (req, res) => {
       return res.status(400).json({ success: false, message: "User not found" });
     }
 
+    if (user.status === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact your administrator."
+      });
+    }
+
     const cleanOtp = String(otp).trim();
     
     // Check if it matches Email OTP
@@ -355,7 +383,8 @@ exports.verifyMfa = async (req, res) => {
 
     // Mark MFA active and user active upon successful verification
     user.mfaEnabled = true;
-    if (user.status === 'pending' || !user.inviteAccepted) {
+    user.lastLoginAt = new Date();
+    if (user.status === 'pending' || user.status === 'invited' || !user.inviteAccepted) {
       user.status = 'active';
       user.inviteAccepted = true;
     }
@@ -427,6 +456,8 @@ exports.changePassword = async (req, res) => {
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     user.password = hashedPassword;
     user.mustChangePassword = false;
+    user.setupToken = null;
+    user.setupTokenExpires = null;
     if (user.mfaEnabled) {
       user.status = 'active';
       user.inviteAccepted = true;
@@ -455,9 +486,18 @@ exports.changePasswordTemp = async (req, res) => {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
+    if (user.status === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact your administrator."
+      });
+    }
+
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     user.password = hashedPassword;
     user.mustChangePassword = false;
+    user.setupToken = null;
+    user.setupTokenExpires = null;
     if (user.mfaEnabled) {
       user.status = 'active';
       user.inviteAccepted = true;
@@ -473,6 +513,7 @@ exports.changePasswordTemp = async (req, res) => {
     res.json({ 
       success: true, 
       mfaSetupRequired: Boolean(qrCodeUrl),
+      mfaRequired: !qrCodeUrl,
       qrCodeUrl,
       mfaToken
     });
@@ -650,6 +691,13 @@ exports.forgotPassword = async (req, res) => {
       return res.json({ success: true, mfaRequired: true, message: "If this email is registered, please authenticate to reset your password.", mfaEnabled: false });
     }
 
+    if (user.status === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact your administrator."
+      });
+    }
+
     const mfaToken = jwt.sign({ id: user._id, email: user.email, purpose: 'forgot_password' }, MFA_SECRET, { expiresIn: '15m' });
 
     res.json({
@@ -662,5 +710,71 @@ exports.forgotPassword = async (req, res) => {
   } catch (error) {
     console.error("Forgot password error:", error);
     res.status(500).json({ success: false, message: "Server error" });
+  }
+};
+
+// SETUP PASSWORD VIA INVITE / RESET LINK TOKEN
+exports.setupPasswordWithToken = async (req, res) => {
+  try {
+    const { email, setupToken, newPassword } = req.body;
+    if (!email || !setupToken || !newPassword || newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid email, setup token, and password (at least 6 characters) are required."
+      });
+    }
+
+    const cleanEmail = email.toLowerCase().trim();
+    const user = await User.findOne({
+      email: cleanEmail,
+      setupToken: String(setupToken).trim(),
+      setupTokenExpires: { $gt: new Date() }
+    });
+
+    if (!user) {
+      return res.status(400).json({
+        success: false,
+        message: "This password setup link is invalid or has expired. Please log in with your temporary password or ask an admin to resend the invite."
+      });
+    }
+
+    if (user.status === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact your administrator."
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    user.password = hashedPassword;
+    user.mustChangePassword = false;
+    user.setupToken = null;
+    user.setupTokenExpires = null;
+    if (user.mfaEnabled) {
+      user.status = 'active';
+      user.inviteAccepted = true;
+    }
+    await user.save();
+
+    const mfaToken = jwt.sign({ id: user._id, email: user.email }, MFA_SECRET, { expiresIn: '15m' });
+
+    let qrCodeUrl = null;
+    if (!user.mfaEnabled || !isValidBase32Secret(user.mfaSecret)) {
+      qrCodeUrl = await getOrCreateMfaSetupQr(user);
+    }
+
+    res.json({
+      success: true,
+      mfaSetupRequired: Boolean(qrCodeUrl),
+      mfaRequired: !qrCodeUrl,
+      qrCodeUrl,
+      mfaToken,
+      message: qrCodeUrl
+        ? "Password set! Scan the QR code with Google Authenticator to complete setup."
+        : "Password updated! Please enter your verification code to log in."
+    });
+  } catch (error) {
+    console.error("Setup password token error:", error);
+    res.status(500).json({ success: false, message: "Server error setting password" });
   }
 };

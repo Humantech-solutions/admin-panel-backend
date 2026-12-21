@@ -71,7 +71,18 @@ exports.getAllCompanies = async (req, res) => {
     res.json({ 
       success: true, 
       count: companiesWithWebsites.length, 
-      companies: companiesWithWebsites.map(c => sanitizeCompany(c)) 
+      companies: companiesWithWebsites.map(c => {
+        const sanitized = sanitizeCompany(c);
+        if (req.user.role === 'company_sales') {
+          return {
+            _id: sanitized._id,
+            name: sanitized.name,
+            slug: sanitized.slug,
+            isActive: sanitized.isActive,
+          };
+        }
+        return sanitized;
+      }) 
     });
   } catch (error) {
     console.error('Error fetching companies:', error);
