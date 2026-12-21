@@ -155,6 +155,28 @@ const salesLeadSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  // Duplicate approval workflow (separate from the 5-stage pipeline status).
+  // 'pending'  = saved via "Continue" on a duplicate warning, waiting for Admin
+  // 'approved' = Admin accepted it as a real separate lead
+  // 'rejected' = Admin rejected it (Duplicate Rejected); kept for history
+  duplicateStatus: {
+    type: String,
+    enum: ['none', 'pending', 'approved', 'rejected'],
+    default: 'none',
+    index: true
+  },
+  duplicateOfLeadId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'SalesLead',
+    default: null
+  },
+  duplicateApprovalHistory: [{
+    action: { type: String, enum: ['submitted', 'approved', 'rejected'], required: true },
+    byUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    byName: { type: String, default: '' },
+    comment: { type: String, default: '' },
+    at: { type: Date, default: Date.now }
+  }],
   // Duplicate & Merge Tracking
   isArchived: {
     type: Boolean,

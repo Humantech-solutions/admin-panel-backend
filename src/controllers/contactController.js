@@ -229,6 +229,8 @@ exports.getAllContacts = async (req, res) => {
             submittedAt: lead.createdAt,
             createdAt: lead.createdAt,
             companyId: lead.companyId,
+            duplicateStatus: lead.duplicateStatus || 'none',
+            duplicateOfLeadId: lead.duplicateOfLeadId || null,
           };
         });
 

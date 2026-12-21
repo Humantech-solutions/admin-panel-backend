@@ -14,6 +14,10 @@ router.get('/duplicate-requests', authMiddleware, requireAdminAccess, salesLeadC
 router.post('/duplicate-requests/:id/resolve', authMiddleware, requireAdminAccess, salesLeadController.resolveDuplicateRequest);
 router.post('/merge', authMiddleware, requireAdminAccess, salesLeadController.mergeLeads);
 
+// Admin duplicate-lead approvals (must be before '/:id')
+router.get('/duplicate-approvals', authMiddleware, requireAdminAccess, salesLeadController.getDuplicateApprovals);
+router.post('/:id/duplicate-decision', authMiddleware, requireAdminAccess, salesLeadController.decideDuplicateLead);
+
 // Admin Sales team & performance reporting
 router.get('/admin/team', authMiddleware, requireAdminAccess, salesLeadController.getSalesTeam);
 router.get('/admin/performance', authMiddleware, requireAdminAccess, salesLeadController.getSalesPerformance);

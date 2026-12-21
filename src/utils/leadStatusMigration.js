@@ -47,6 +47,17 @@ async function migrateLeadStatuses() {
     migrated += leads.length;
   }
 
+  // Older leads stored leadSource "Manual", which is no longer in the enum and makes
+  // every lead.save() fail validation (HTTP 500). Map it to "Sales Sourced".
+  const fixedSources = await SalesLead.updateMany(
+    { leadSource: 'Manual' },
+    { $set: { leadSource: 'Sales Sourced' } },
+    { timestamps: false }
+  );
+  if (fixedSources.modifiedCount > 0) {
+    console.log(`✅ Lead source cleanup: ${fixedSources.modifiedCount} lead(s) 'Manual' -> 'Sales Sourced'.`);
+  }
+
   if (migrated > 0) {
     console.log(`✅ Lead status migration: ${migrated} lead(s) moved to the five-stage pipeline.`);
   }
