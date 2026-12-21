@@ -12,7 +12,7 @@ const LEAD_STATUSES = [
 ];
 
 const LEAD_SOURCES = [
-  'Manual',
+  'Sales Sourced',
   'Website',
   'LinkedIn',
   'Referral',
@@ -92,7 +92,7 @@ const salesLeadSchema = new mongoose.Schema({
   leadSource: {
     type: String,
     enum: LEAD_SOURCES,
-    default: 'Manual'
+    default: 'Sales Sourced'
   },
   industry: {
     type: String,

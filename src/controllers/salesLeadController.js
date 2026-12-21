@@ -406,7 +406,7 @@ exports.createLead = async (req, res) => {
     }
 
     const finalStatus = LEAD_STATUSES.includes(status) ? status : 'New';
-    const finalSource = LEAD_SOURCES.includes(leadSource) ? leadSource : 'Manual';
+    const finalSource = LEAD_SOURCES.includes(leadSource) ? leadSource : 'Sales Sourced';
     const finalPriority = LEAD_PRIORITIES.includes(priority) ? priority : 'Medium';
 
     // Strict ownership enforcement: Sales employee ALWAYS owns leads they create
