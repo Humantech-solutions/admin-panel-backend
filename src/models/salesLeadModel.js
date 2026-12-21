@@ -161,9 +161,14 @@ const salesLeadSchema = new mongoose.Schema({
   // 'rejected' = Admin rejected it (Duplicate Rejected); kept for history
   duplicateStatus: {
     type: String,
-    enum: ['none', 'pending', 'approved', 'rejected'],
+    enum: ['none', 'pending', 'approved', 'rejected', 'superseded'],
     default: 'none',
     index: true
+  },
+  // Why this lead is inactive (rejected duplicate, or replaced by an approved duplicate). Shown to the user.
+  inactiveReason: {
+    type: String,
+    default: ''
   },
   duplicateOfLeadId: {
     type: mongoose.Schema.Types.ObjectId,

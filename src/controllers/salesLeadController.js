@@ -23,6 +23,9 @@ function getTransitionError(currentStatus, nextStatus, lead = null) {
   if (lead && lead.duplicateStatus === 'rejected') {
     return 'This duplicate lead was rejected by Admin and cannot be moved.';
   }
+  if (lead && lead.duplicateStatus === 'superseded') {
+    return 'This lead is inactive because an approved duplicate replaced it.';
+  }
   if (!LEAD_STATUSES.includes(nextStatus)) {
     return `Invalid lead status. Allowed: ${LEAD_STATUSES.join(', ')}.`;
   }
@@ -88,7 +91,7 @@ async function resolveCompanyId(req, explicitCompany) {
 }
 
 // Pending / rejected duplicates must not count as "existing" leads or as real pipeline leads.
-const HIDDEN_DUPLICATE_STATES = ['pending', 'rejected'];
+const HIDDEN_DUPLICATE_STATES = ['pending', 'rejected', 'superseded'];
 const REAL_LEADS_ONLY = { duplicateStatus: { $nin: HIDDEN_DUPLICATE_STATES } };
 
 async function findDuplicateLead({ companyId, email, phone, leadName, companyName, excludeLeadId = null }) {
@@ -920,6 +923,8 @@ exports.decideDuplicateLead = async (req, res) => {
     const adminName = req.user.name || req.user.email || '';
     const previousOwner = String(lead.assignedTo);
     let newOwner = null;
+    let retiredLead = null;
+    let retireSkippedReason = '';
 
     if (decision === 'approve') {
       const { assignToUserId, status } = req.body;
@@ -940,6 +945,9 @@ exports.decideDuplicateLead = async (req, res) => {
       lead.duplicateStatus = 'approved';
     } else {
       lead.duplicateStatus = 'rejected';
+      lead.inactiveReason = comment
+        ? `Duplicate rejected by Admin: ${comment}`
+        : 'Duplicate rejected by Admin. The existing lead remains the active one.';
     }
 
     lead.duplicateApprovalHistory.push({
@@ -948,6 +956,45 @@ exports.decideDuplicateLead = async (req, res) => {
       byName: adminName,
       comment,
     });
+    // Only ONE of the two leads stays active. On approve the old lead becomes inactive
+    // (still visible, locked, with the reason shown to its owner). It is not archived or deleted.
+    if (decision === 'approve' && lead.duplicateOfLeadId) {
+      const original = await SalesLead.findById(lead.duplicateOfLeadId);
+      if (original && !original.isArchived && original.duplicateStatus !== 'superseded') {
+        if (normalizeStatus(original.status) === 'Converted') {
+          retireSkippedReason = 'The existing lead is Converted, so it was kept active.';
+        } else {
+          const reasonText = `Replaced by approved duplicate lead "${lead.leadName}" on ${new Date().toLocaleDateString('en-US', { dateStyle: 'medium' })}.${comment ? ` Admin comment: ${comment}` : ''}`;
+          original.duplicateStatus = 'superseded';
+          original.inactiveReason = reasonText;
+          original.mergedInto = lead._id;
+          original.duplicateApprovalHistory.push({
+            action: 'approved',
+            byUserId: req.user.id,
+            byName: adminName,
+            comment: `Made inactive: ${reasonText}`,
+          });
+          await original.save();
+          lead.mergedFromIds = [...(lead.mergedFromIds || []), original._id];
+          retiredLead = original;
+
+          await DuplicateLeadRequest.updateMany(
+            { existingLeadId: original._id, status: 'pending' },
+            { $set: { status: 'merged', resolvedBy: req.user.id, resolvedAt: new Date(), adminNotes: `Replaced by approved duplicate lead ${lead.leadName}` } }
+          );
+          await logActivity({
+            companyId: original.companyId,
+            leadId: original._id,
+            user: req.user,
+            type: 'duplicate_approved',
+            title: 'Lead made inactive: replaced by approved duplicate',
+            description: reasonText,
+            metadata: { replacedByLeadId: lead._id, comment },
+          });
+        }
+      }
+    }
+
     await lead.save();
 
     await logActivity({
@@ -958,12 +1005,18 @@ exports.decideDuplicateLead = async (req, res) => {
       title: decision === 'approve' ? 'Duplicate Lead Approved' : 'Duplicate Lead Rejected',
       description: comment || (decision === 'approve' ? 'Admin approved this duplicate lead.' : 'Admin rejected this duplicate lead.'),
       newStatus: lead.status,
-      metadata: { comment, ...(newOwner ? { previousOwnerId: previousOwner, newOwnerId: newOwner._id } : {}) },
+      metadata: {
+        comment,
+        ...(retiredLead ? { retiredLeadId: retiredLead._id } : {}),
+        ...(newOwner ? { previousOwnerId: previousOwner, newOwnerId: newOwner._id } : {}),
+      },
     });
 
     res.json({
       success: true,
-      message: decision === 'approve' ? 'Duplicate lead approved.' : 'Duplicate lead rejected (Duplicate Rejected).',
+      message: decision === 'approve'
+        ? `Duplicate lead approved.${retiredLead ? ' The old lead is now inactive.' : ''}${retireSkippedReason ? ` ${retireSkippedReason}` : ''}`
+        : 'Duplicate lead rejected (Duplicate Rejected).',
       lead,
     });
   } catch (error) {
