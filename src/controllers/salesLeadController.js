@@ -16,7 +16,13 @@ const isTerminalStatus = (status) => TERMINAL_STATUSES.includes(normalizeStatus(
 
 // Returns an error message when the status move is not allowed, otherwise null.
 // Converted / Not Converted are terminal: only the dedicated Admin "reopen" action can leave them.
-function getTransitionError(currentStatus, nextStatus) {
+function getTransitionError(currentStatus, nextStatus, lead = null) {
+  if (lead && lead.duplicateStatus === 'pending') {
+    return 'This duplicate lead is awaiting Admin approval and cannot be moved yet.';
+  }
+  if (lead && lead.duplicateStatus === 'rejected') {
+    return 'This duplicate lead was rejected by Admin and cannot be moved.';
+  }
   if (!LEAD_STATUSES.includes(nextStatus)) {
     return `Invalid lead status. Allowed: ${LEAD_STATUSES.join(', ')}.`;
   }
@@ -81,7 +87,11 @@ async function resolveCompanyId(req, explicitCompany) {
   return req.user.companyId ? new mongoose.Types.ObjectId(req.user.companyId) : null;
 }
 
-async function findDuplicateLead({ companyId, email, phone, excludeLeadId = null }) {
+// Pending / rejected duplicates must not count as "existing" leads or as real pipeline leads.
+const HIDDEN_DUPLICATE_STATES = ['pending', 'rejected'];
+const REAL_LEADS_ONLY = { duplicateStatus: { $nin: HIDDEN_DUPLICATE_STATES } };
+
+async function findDuplicateLead({ companyId, email, phone, leadName, companyName, excludeLeadId = null }) {
   const clauses = [];
   const cleanEmail = email ? String(email).toLowerCase().trim() : '';
   const digits = normalizePhone(phone);
@@ -93,11 +103,22 @@ async function findDuplicateLead({ companyId, email, phone, excludeLeadId = null
     clauses.push({ normalizedPhone: digits });
   }
 
+  // Same lead name + same company name is also treated as a duplicate.
+  const cleanLead = leadName ? String(leadName).trim() : '';
+  const cleanCompany = companyName ? String(companyName).trim() : '';
+  if (cleanLead && cleanCompany) {
+    clauses.push({
+      leadName: new RegExp(`^${escapeRegex(cleanLead)}$`, 'i'),
+      companyName: new RegExp(`^${escapeRegex(cleanCompany)}$`, 'i'),
+    });
+  }
+
   if (clauses.length === 0) return null;
 
   const query = {
     companyId,
     isArchived: false,
+    ...REAL_LEADS_ONLY,
     $or: clauses,
   };
   if (excludeLeadId && mongoose.Types.ObjectId.isValid(excludeLeadId)) {
@@ -179,12 +200,12 @@ exports.checkDuplicate = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Company context is required.' });
     }
 
-    const { email, phone, excludeLeadId } = req.query;
-    if (!email && !phone) {
+    const { email, phone, excludeLeadId, leadName, companyName } = req.query;
+    if (!email && !phone && !(leadName && companyName)) {
       return res.json({ success: true, exists: false, existingLead: null });
     }
 
-    const existing = await findDuplicateLead({ companyId, email, phone, excludeLeadId });
+    const existing = await findDuplicateLead({ companyId, email, phone, leadName, companyName, excludeLeadId });
     if (!existing) {
       return res.json({ success: true, exists: false, existingLead: null });
     }
@@ -208,7 +229,7 @@ exports.getDashboardStats = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Company setup required.' });
     }
 
-    const match = { isArchived: false };
+    const match = { isArchived: false, ...REAL_LEADS_ONLY };
     if (companyId) match.companyId = companyId;
 
     if (req.user.role === 'company_sales') {
@@ -425,6 +446,7 @@ exports.createLead = async (req, res) => {
       nextFollowUpDate,
       notes,
       assignedTo,
+      allowDuplicate,
     } = req.body;
 
     if (!leadName || !String(leadName).trim()) {
@@ -439,8 +461,16 @@ exports.createLead = async (req, res) => {
     const digits = normalizePhone(cleanPhone);
 
     // Duplicate check across entire company
-    const existingDuplicate = await findDuplicateLead({ companyId, email: cleanEmail, phone: cleanPhone });
-    if (existingDuplicate) {
+    const existingDuplicate = await findDuplicateLead({
+      companyId,
+      email: cleanEmail,
+      phone: cleanPhone,
+      leadName,
+      companyName,
+    });
+    // User confirmed "Continue" in the popup: save it, but hold it for Admin approval.
+    const savingAsDuplicate = Boolean(existingDuplicate && allowDuplicate === true);
+    if (existingDuplicate && !savingAsDuplicate) {
       return res.status(409).json({
         success: false,
         duplicate: true,
@@ -491,22 +521,40 @@ exports.createLead = async (req, res) => {
       convertedAt: finalStatus === 'Converted' ? new Date() : null,
       closedAt: TERMINAL_STATUSES.includes(finalStatus) ? new Date() : null,
       notes: notes ? String(notes).trim() : '',
+      ...(savingAsDuplicate
+        ? {
+            duplicateStatus: 'pending',
+            duplicateOfLeadId: existingDuplicate._id,
+            duplicateApprovalHistory: [{
+              action: 'submitted',
+              byUserId: req.user.id,
+              byName: req.user.name || req.user.email || '',
+              comment: 'Submitted after duplicate warning (user chose Continue).',
+            }],
+          }
+        : {}),
     });
 
     await logActivity({
       companyId,
       leadId: newLead._id,
       user: req.user,
-      type: 'lead_created',
-      title: 'Lead Created',
-      description: `Lead "${newLead.leadName}" created with initial status "${finalStatus}".`,
+      type: savingAsDuplicate ? 'duplicate_submitted' : 'lead_created',
+      title: savingAsDuplicate ? 'Duplicate Lead Submitted for Approval' : 'Lead Created',
+      description: savingAsDuplicate
+        ? `Lead "${newLead.leadName}" matches existing lead "${existingDuplicate.leadName}". Waiting for Admin approval.`
+        : `Lead "${newLead.leadName}" created with initial status "${finalStatus}".`,
       newStatus: finalStatus,
       followUpDate: validFollowUp,
+      metadata: savingAsDuplicate ? { duplicateOfLeadId: existingDuplicate._id } : {},
     });
 
     res.status(201).json({
       success: true,
-      message: 'Lead created successfully.',
+      message: savingAsDuplicate
+        ? 'Duplicate lead saved and sent to Admin for approval.'
+        : 'Lead created successfully.',
+      duplicatePending: savingAsDuplicate,
       lead: newLead,
     });
   } catch (error) {
@@ -545,10 +593,19 @@ exports.getLeadById = async (req, res) => {
       .populate('employeeId', 'name email role')
       .lean();
 
+    let duplicateOf = null;
+    if (lead.duplicateOfLeadId && isAdminRole(req.user.role)) {
+      duplicateOf = await SalesLead.findById(lead.duplicateOfLeadId)
+        .populate('assignedTo', 'name email role')
+        .populate('createdBy', 'name email role')
+        .lean();
+    }
+
     res.json({
       success: true,
       lead,
       activities,
+      duplicateOf,
     });
   } catch (error) {
     console.error('Get lead by id error:', error);
@@ -599,7 +656,7 @@ exports.updateLead = async (req, res) => {
     if (status !== undefined && status !== null && status !== '') {
       const requested = normalizeStatus(status);
       if (requested !== normalizeStatus(lead.status)) {
-        const transitionError = getTransitionError(lead.status, requested);
+        const transitionError = getTransitionError(lead.status, requested, lead);
         if (transitionError) {
           return res.status(400).json({ success: false, message: transitionError });
         }
@@ -769,7 +826,7 @@ exports.updateLeadStatus = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You can only update your own leads.' });
     }
 
-    const transitionError = getTransitionError(lead.status, status);
+    const transitionError = getTransitionError(lead.status, status, lead);
     if (transitionError) {
       return res.status(400).json({ success: false, message: transitionError });
     }
@@ -807,6 +864,111 @@ exports.updateLeadStatus = async (req, res) => {
   } catch (error) {
     console.error('Update lead status error:', error);
     res.status(500).json({ success: false, message: 'Server error updating lead status' });
+  }
+};
+
+// 7a. ADMIN: LIST DUPLICATE LEADS FOR APPROVAL
+exports.getDuplicateApprovals = async (req, res) => {
+  try {
+    const companyId = await resolveCompanyId(req);
+    const query = { isArchived: false };
+    if (companyId) query.companyId = companyId;
+    const st = req.query.status;
+    query.duplicateStatus = !st || st === 'pending'
+      ? 'pending'
+      : st === 'all'
+        ? { $ne: 'none' }
+        : ['approved', 'rejected'].includes(st) ? st : 'pending';
+
+    const leads = await SalesLead.find(query)
+      .sort({ createdAt: -1 })
+      .populate('assignedTo', 'name email')
+      .populate('createdBy', 'name email')
+      .populate({ path: 'duplicateOfLeadId', populate: { path: 'assignedTo', select: 'name email' } })
+      .lean();
+
+    res.json({ success: true, count: leads.length, leads });
+  } catch (error) {
+    console.error('Get duplicate approvals error:', error);
+    res.status(500).json({ success: false, message: 'Server error fetching duplicate approvals' });
+  }
+};
+
+// 7a-2. ADMIN: APPROVE / REJECT A DUPLICATE LEAD
+exports.decideDuplicateLead = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid lead ID.' });
+    }
+    const decision = req.body.decision;
+    const comment = req.body.comment ? String(req.body.comment).trim() : '';
+    if (!['approve', 'reject'].includes(decision)) {
+      return res.status(400).json({ success: false, message: 'Decision must be approve or reject.' });
+    }
+
+    const lead = await SalesLead.findById(req.params.id);
+    if (!lead || lead.isArchived) {
+      return res.status(404).json({ success: false, message: 'Lead not found.' });
+    }
+    if (!isSuperAdminRole(req.user.role) && String(lead.companyId) !== String(req.user.companyId)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+    if (lead.duplicateStatus !== 'pending') {
+      return res.status(400).json({ success: false, message: 'This lead is not waiting for duplicate approval.' });
+    }
+
+    const adminName = req.user.name || req.user.email || '';
+    const previousOwner = String(lead.assignedTo);
+    let newOwner = null;
+
+    if (decision === 'approve') {
+      const { assignToUserId, status } = req.body;
+      if (assignToUserId && mongoose.Types.ObjectId.isValid(assignToUserId) && String(assignToUserId) !== previousOwner) {
+        newOwner = await User.findOne({ _id: assignToUserId, companyId: lead.companyId }).select('name email').lean();
+        if (!newOwner) {
+          return res.status(400).json({ success: false, message: 'Selected owner does not belong to this company.' });
+        }
+        lead.assignedTo = newOwner._id;
+      }
+      if (status && normalizeStatus(status) !== normalizeStatus(lead.status)) {
+        const next = normalizeStatus(status);
+        if (!OPEN_STATUSES.includes(next)) {
+          return res.status(400).json({ success: false, message: `Status must be one of: ${OPEN_STATUSES.join(', ')}.` });
+        }
+        applyStatusToLead(lead, next);
+      }
+      lead.duplicateStatus = 'approved';
+    } else {
+      lead.duplicateStatus = 'rejected';
+    }
+
+    lead.duplicateApprovalHistory.push({
+      action: decision === 'approve' ? 'approved' : 'rejected',
+      byUserId: req.user.id,
+      byName: adminName,
+      comment,
+    });
+    await lead.save();
+
+    await logActivity({
+      companyId: lead.companyId,
+      leadId: lead._id,
+      user: req.user,
+      type: decision === 'approve' ? 'duplicate_approved' : 'duplicate_rejected',
+      title: decision === 'approve' ? 'Duplicate Lead Approved' : 'Duplicate Lead Rejected',
+      description: comment || (decision === 'approve' ? 'Admin approved this duplicate lead.' : 'Admin rejected this duplicate lead.'),
+      newStatus: lead.status,
+      metadata: { comment, ...(newOwner ? { previousOwnerId: previousOwner, newOwnerId: newOwner._id } : {}) },
+    });
+
+    res.json({
+      success: true,
+      message: decision === 'approve' ? 'Duplicate lead approved.' : 'Duplicate lead rejected (Duplicate Rejected).',
+      lead,
+    });
+  } catch (error) {
+    console.error('Decide duplicate lead error:', error);
+    res.status(500).json({ success: false, message: 'Server error saving duplicate decision' });
   }
 };
 
@@ -891,7 +1053,7 @@ exports.addLeadActivity = async (req, res) => {
 
     const requestedNewStatus = newStatus ? normalizeStatus(newStatus) : null;
     if (requestedNewStatus && requestedNewStatus !== normalizeStatus(lead.status)) {
-      const transitionError = getTransitionError(lead.status, requestedNewStatus);
+      const transitionError = getTransitionError(lead.status, requestedNewStatus, lead);
       if (transitionError) {
         return res.status(400).json({ success: false, message: transitionError });
       }
@@ -1344,6 +1506,7 @@ exports.getSalesTeam = async (req, res) => {
           ...(companyId ? { companyId } : {}),
           assignedTo: { $in: userIds },
           isArchived: false,
+          ...REAL_LEADS_ONLY,
         },
       },
       {
@@ -1422,6 +1585,7 @@ exports.getSalesPerformance = async (req, res) => {
 
     const leadMatch = {
       isArchived: false,
+      ...REAL_LEADS_ONLY,
       ...(companyId ? { companyId } : {}),
       ...(employeeId && employeeId !== 'all' && mongoose.Types.ObjectId.isValid(employeeId)
         ? { assignedTo: new mongoose.Types.ObjectId(employeeId) }
@@ -1627,6 +1791,7 @@ exports.getSalesEmployeeReport = async (req, res) => {
       companyId: employee.companyId,
       assignedTo: employee._id,
       isArchived: false,
+      ...REAL_LEADS_ONLY,
     };
     const reportStatus = parseStatusFilter(status);
     if (reportStatus.error) {
