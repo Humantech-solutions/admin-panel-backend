@@ -194,6 +194,52 @@ exports.getAllContacts = async (req, res) => {
       }
     }
 
+    // Include Sales Leads in "All Inquiries" (when no category filter is active)
+    if (!category) {
+      try {
+        const SalesLead = require('../models/salesLeadModel');
+        const salesQuery = { isArchived: false };
+        if (filter.companyId) {
+          salesQuery.companyId = filter.companyId;
+        }
+        const salesLeads = await SalesLead.find(salesQuery)
+          .populate('companyId', 'name slug')
+          .populate('assignedTo', 'name email')
+          .populate('createdBy', 'name email')
+          .sort({ createdAt: -1 })
+          .lean();
+
+        const mappedSales = salesLeads.map((lead) => {
+          const ownerName = lead.assignedTo?.name || lead.createdBy?.name || lead.assignedTo?.email || 'Sales Team';
+          const sourceLabel = lead.leadSource === 'Manual' ? 'Sales Sourced' : (lead.leadSource || 'Sales Sourced');
+          return {
+            _id: lead._id,
+            isSalesLead: true,
+            name: lead.leadName,
+            email: lead.email,
+            phone: lead.phone || '',
+            subject: lead.serviceInterestedIn || lead.companyName || 'Sales Lead',
+            message: lead.description || lead.notes || `Lead created by ${ownerName}.`,
+            pageTitle: sourceLabel,
+            pageUrl: lead.website || '',
+            salesRepName: ownerName,
+            salesRepEmail: lead.assignedTo?.email || lead.createdBy?.email || '',
+            category: 'Sales',
+            status: lead.status || 'New',
+            submittedAt: lead.createdAt,
+            createdAt: lead.createdAt,
+            companyId: lead.companyId,
+          };
+        });
+
+        contacts = [...contacts, ...mappedSales].sort(
+          (a, b) => new Date(b.submittedAt || b.createdAt).getTime() - new Date(a.submittedAt || a.createdAt).getTime()
+        );
+      } catch (err) {
+        console.warn('Sales leads merge warning:', err.message);
+      }
+    }
+
     res.json({ success: true, contacts });
   } catch (error) {
     console.error("Fetch error:", error);
