@@ -8,6 +8,48 @@ const Company = require('../models/companyModel');
 const LEAD_STATUSES = SalesLead.LEAD_STATUSES;
 const LEAD_SOURCES = SalesLead.LEAD_SOURCES;
 const LEAD_PRIORITIES = SalesLead.LEAD_PRIORITIES;
+const TERMINAL_STATUSES = SalesLead.TERMINAL_STATUSES;
+const OPEN_STATUSES = SalesLead.OPEN_STATUSES;
+const normalizeStatus = SalesLead.normalizeLeadStatus;
+
+const isTerminalStatus = (status) => TERMINAL_STATUSES.includes(normalizeStatus(status));
+
+// Returns an error message when the status move is not allowed, otherwise null.
+// Converted / Not Converted are terminal: only the dedicated Admin "reopen" action can leave them.
+function getTransitionError(currentStatus, nextStatus) {
+  if (!LEAD_STATUSES.includes(nextStatus)) {
+    return `Invalid lead status. Allowed: ${LEAD_STATUSES.join(', ')}.`;
+  }
+  const current = normalizeStatus(currentStatus);
+  if (current === nextStatus) {
+    return `Lead is already ${nextStatus}.`;
+  }
+  if (isTerminalStatus(current)) {
+    return `This lead is closed (${current}) and cannot be moved. Ask an Admin to reopen it.`;
+  }
+  return null;
+}
+
+// Mutates the lead document with the side-effects of entering `nextStatus`.
+function applyStatusToLead(lead, nextStatus) {
+  const now = new Date();
+  lead.status = nextStatus;
+  if (nextStatus !== 'New' && !lead.lastContactedAt) {
+    lead.lastContactedAt = now;
+  }
+  lead.convertedAt = nextStatus === 'Converted' ? now : null;
+  lead.closedAt = TERMINAL_STATUSES.includes(nextStatus) ? now : null;
+}
+
+// Validates an incoming ?status= filter. Legacy labels are mapped to the new ones.
+function parseStatusFilter(raw) {
+  if (!raw || raw === 'all') return { value: null };
+  const value = normalizeStatus(String(raw));
+  if (!LEAD_STATUSES.includes(value)) {
+    return { error: `Invalid status filter. Allowed: ${LEAD_STATUSES.join(', ')}.` };
+  }
+  return { value };
+}
 
 const isSuperAdminRole = (role) => ['superadmin', 'super_user'].includes(role);
 const isAdminRole = (role) => ['superadmin', 'super_user', 'company_admin'].includes(role);
@@ -197,7 +239,7 @@ exports.getDashboardStats = async (req, res) => {
       SalesLead.find({
         ...match,
         nextFollowUpDate: { $ne: null },
-        status: { $nin: ['Converted', 'Not Converted'] },
+        status: { $nin: TERMINAL_STATUSES },
       })
         .sort({ nextFollowUpDate: 1 })
         .limit(8)
@@ -217,7 +259,8 @@ exports.getDashboardStats = async (req, res) => {
     for (const st of LEAD_STATUSES) byStatus[st] = 0;
     let totalLeads = 0;
     for (const row of statusCounts) {
-      byStatus[row._id] = row.count;
+      const key = normalizeStatus(row._id);
+      byStatus[key] = (byStatus[key] || 0) + row.count;
       totalLeads += row.count;
     }
 
@@ -231,10 +274,7 @@ exports.getDashboardStats = async (req, res) => {
         totalLeads,
         newLeads: byStatus['New'] || 0,
         contactedLeads: byStatus['Contacted'] || 0,
-        interestedLeads: byStatus['Interested'] || 0,
-        followUpRequired: byStatus['Follow-up Required'] || 0,
-        proposalSent: byStatus['Proposal Sent'] || 0,
-        negotiation: byStatus['Negotiation'] || 0,
+        followUpLeads: byStatus['Follow-up'] || 0,
         convertedLeads,
         notConvertedLeads,
         pendingLeads: Math.max(0, totalLeads - convertedLeads - notConvertedLeads),
@@ -269,8 +309,12 @@ exports.getLeads = async (req, res) => {
       query.assignedTo = new mongoose.Types.ObjectId(req.query.employeeId);
     }
 
-    if (req.query.status && req.query.status !== 'all') {
-      query.status = req.query.status;
+    const statusFilter = parseStatusFilter(req.query.status);
+    if (statusFilter.error) {
+      return res.status(400).json({ success: false, message: statusFilter.error });
+    }
+    if (statusFilter.value) {
+      query.status = statusFilter.value;
     }
     if (req.query.priority && req.query.priority !== 'all') {
       query.priority = req.query.priority;
@@ -300,13 +344,13 @@ exports.getLeads = async (req, res) => {
       if (req.query.followUp === 'scheduled') {
         query.$or = [
           { nextFollowUpDate: { $ne: null } },
-          { status: 'Follow-up Required' },
+          { status: 'Follow-up' },
         ];
       } else if (req.query.followUp === 'today') {
         query.nextFollowUpDate = { $gte: startOfToday, $lte: endOfToday };
       } else if (req.query.followUp === 'overdue') {
         query.nextFollowUpDate = { $lt: startOfToday };
-        query.status = { $nin: ['Converted', 'Not Converted'] };
+        query.status = { $nin: TERMINAL_STATUSES };
       } else if (req.query.followUp === 'upcoming') {
         query.nextFollowUpDate = { $gt: endOfToday };
       }
@@ -405,7 +449,8 @@ exports.createLead = async (req, res) => {
       });
     }
 
-    const finalStatus = LEAD_STATUSES.includes(status) ? status : 'New';
+    const requestedStatus = normalizeStatus(status);
+    const finalStatus = LEAD_STATUSES.includes(requestedStatus) ? requestedStatus : 'New';
     const finalSource = LEAD_SOURCES.includes(leadSource) ? leadSource : 'Sales Sourced';
     const finalPriority = LEAD_PRIORITIES.includes(priority) ? priority : 'Medium';
 
@@ -444,6 +489,7 @@ exports.createLead = async (req, res) => {
       nextFollowUpDate: validFollowUp,
       lastContactedAt: finalStatus !== 'New' ? new Date() : null,
       convertedAt: finalStatus === 'Converted' ? new Date() : null,
+      closedAt: TERMINAL_STATUSES.includes(finalStatus) ? new Date() : null,
       notes: notes ? String(notes).trim() : '',
     });
 
@@ -550,6 +596,16 @@ exports.updateLead = async (req, res) => {
       assignedTo,
     } = req.body;
 
+    if (status !== undefined && status !== null && status !== '') {
+      const requested = normalizeStatus(status);
+      if (requested !== normalizeStatus(lead.status)) {
+        const transitionError = getTransitionError(lead.status, requested);
+        if (transitionError) {
+          return res.status(400).json({ success: false, message: transitionError });
+        }
+      }
+    }
+
     const nextEmail = email !== undefined ? String(email).toLowerCase().trim() : lead.email;
     const nextPhone = phone !== undefined ? String(phone).trim() : lead.phone;
 
@@ -596,15 +652,10 @@ exports.updateLead = async (req, res) => {
     if (description !== undefined) lead.description = String(description).trim();
     if (notes !== undefined) lead.notes = String(notes);
 
-    if (status !== undefined && LEAD_STATUSES.includes(status)) {
-      lead.status = status;
-      if (status !== 'New' && !lead.lastContactedAt) {
-        lead.lastContactedAt = new Date();
-      }
-      if (status === 'Converted' && !lead.convertedAt) {
-        lead.convertedAt = new Date();
-      } else if (status !== 'Converted') {
-        lead.convertedAt = null;
+    if (status !== undefined && status !== null && status !== '') {
+      const requested = normalizeStatus(status);
+      if (requested !== normalizeStatus(lead.status)) {
+        applyStatusToLead(lead, requested);
       }
     }
 
@@ -702,7 +753,7 @@ exports.updateLeadStatus = async (req, res) => {
   try {
     const { status, note, nextFollowUpDate } = req.body;
     if (!LEAD_STATUSES.includes(status)) {
-      return res.status(400).json({ success: false, message: 'Invalid lead status.' });
+      return res.status(400).json({ success: false, message: `Invalid lead status. Allowed: ${LEAD_STATUSES.join(', ')}.` });
     }
 
     const lead = await SalesLead.findById(req.params.id);
@@ -718,15 +769,15 @@ exports.updateLeadStatus = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You can only update your own leads.' });
     }
 
-    const previousStatus = lead.status;
-    lead.status = status;
+    const transitionError = getTransitionError(lead.status, status);
+    if (transitionError) {
+      return res.status(400).json({ success: false, message: transitionError });
+    }
+
+    const previousStatus = normalizeStatus(lead.status);
+    applyStatusToLead(lead, status);
     if (status !== 'New') {
       lead.lastContactedAt = new Date();
-    }
-    if (status === 'Converted') {
-      lead.convertedAt = new Date();
-    } else {
-      lead.convertedAt = null;
     }
 
     if (nextFollowUpDate !== undefined) {
@@ -741,10 +792,11 @@ exports.updateLeadStatus = async (req, res) => {
       user: req.user,
       type: 'status_change',
       title: `Status changed from ${previousStatus} to ${status}`,
-      description: note ? String(note).trim() : `Status changed from "${previousStatus}" to "${status}".`,
+      description: note && String(note).trim() ? String(note).trim() : `Status changed from "${previousStatus}" to "${status}".`,
       previousStatus,
       newStatus: status,
       followUpDate: lead.nextFollowUpDate,
+      metadata: { note: note ? String(note).trim() : '' },
     });
 
     res.json({
@@ -755,6 +807,64 @@ exports.updateLeadStatus = async (req, res) => {
   } catch (error) {
     console.error('Update lead status error:', error);
     res.status(500).json({ success: false, message: 'Server error updating lead status' });
+  }
+};
+
+// 7b. ADMIN: REOPEN A CLOSED (Converted / Not Converted) LEAD
+exports.reopenLead = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid lead ID.' });
+    }
+    if (!isAdminRole(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Only an Admin can reopen a closed lead.' });
+    }
+
+    const targetStatus = req.body.status ? String(req.body.status) : 'Follow-up';
+    const note = req.body.note ? String(req.body.note).trim() : '';
+
+    if (!OPEN_STATUSES.includes(targetStatus)) {
+      return res.status(400).json({ success: false, message: `A lead can only be reopened to: ${OPEN_STATUSES.join(', ')}.` });
+    }
+    if (!note) {
+      return res.status(400).json({ success: false, message: 'A reason is required to reopen a closed lead.' });
+    }
+
+    const lead = await SalesLead.findById(req.params.id);
+    if (!lead || lead.isArchived) {
+      return res.status(404).json({ success: false, message: 'Lead not found.' });
+    }
+    if (!isSuperAdminRole(req.user.role) && String(lead.companyId) !== String(req.user.companyId)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+    if (!isTerminalStatus(lead.status)) {
+      return res.status(400).json({ success: false, message: 'Only closed (Converted / Not Converted) leads can be reopened.' });
+    }
+
+    const previousStatus = normalizeStatus(lead.status);
+    applyStatusToLead(lead, targetStatus);
+    await lead.save();
+
+    await logActivity({
+      companyId: lead.companyId,
+      leadId: lead._id,
+      user: req.user,
+      type: 'lead_reopened',
+      title: `Lead reopened from ${previousStatus} to ${targetStatus}`,
+      description: note,
+      previousStatus,
+      newStatus: targetStatus,
+      metadata: { note, reopened: true },
+    });
+
+    res.json({
+      success: true,
+      message: `Lead reopened as ${targetStatus}.`,
+      lead,
+    });
+  } catch (error) {
+    console.error('Reopen lead error:', error);
+    res.status(500).json({ success: false, message: 'Server error reopening lead' });
   }
 };
 
@@ -779,6 +889,14 @@ exports.addLeadActivity = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You can only add activities to your own leads.' });
     }
 
+    const requestedNewStatus = newStatus ? normalizeStatus(newStatus) : null;
+    if (requestedNewStatus && requestedNewStatus !== normalizeStatus(lead.status)) {
+      const transitionError = getTransitionError(lead.status, requestedNewStatus);
+      if (transitionError) {
+        return res.status(400).json({ success: false, message: transitionError });
+      }
+    }
+
     const previousStatus = lead.status;
     lead.lastContactedAt = new Date();
 
@@ -788,10 +906,8 @@ exports.addLeadActivity = async (req, res) => {
       lead.nextFollowUpDate = null;
     }
 
-    if (newStatus && LEAD_STATUSES.includes(newStatus) && newStatus !== lead.status) {
-      lead.status = newStatus;
-      if (newStatus === 'Converted') lead.convertedAt = new Date();
-      else lead.convertedAt = null;
+    if (requestedNewStatus && requestedNewStatus !== normalizeStatus(lead.status)) {
+      applyStatusToLead(lead, requestedNewStatus);
     }
 
     await lead.save();
@@ -1312,8 +1428,12 @@ exports.getSalesPerformance = async (req, res) => {
         : { assignedTo: { $in: userIds } }),
     };
 
-    if (status && status !== 'all') {
-      leadMatch.status = status;
+    const perfStatus = parseStatusFilter(status);
+    if (perfStatus.error) {
+      return res.status(400).json({ success: false, message: perfStatus.error });
+    }
+    if (perfStatus.value) {
+      leadMatch.status = perfStatus.value;
     }
 
     if (dateFrom || dateTo) {
@@ -1357,8 +1477,8 @@ exports.getSalesPerformance = async (req, res) => {
                 ],
               },
             },
-            interestedLeads: {
-              $sum: { $cond: [{ $eq: ['$status', 'Interested'] }, 1, 0] },
+            followUpLeads: {
+              $sum: { $cond: [{ $eq: ['$status', 'Follow-up'] }, 1, 0] },
             },
             convertedLeads: {
               $sum: { $cond: [{ $eq: ['$status', 'Converted'] }, 1, 0] },
@@ -1396,7 +1516,7 @@ exports.getSalesPerformance = async (req, res) => {
       const m = leadMap.get(String(u._id)) || {
         totalLeadsCreated: 0,
         leadsContacted: 0,
-        interestedLeads: 0,
+        followUpLeads: 0,
         convertedLeads: 0,
         notConvertedLeads: 0,
         estimatedDealValue: 0,
@@ -1417,7 +1537,7 @@ exports.getSalesPerformance = async (req, res) => {
         createdAt: u.createdAt,
         totalLeadsCreated: m.totalLeadsCreated,
         leadsContacted: m.leadsContacted,
-        interestedLeads: m.interestedLeads,
+        followUpLeads: m.followUpLeads,
         followUpsCompleted,
         convertedLeads: m.convertedLeads,
         notConvertedLeads: m.notConvertedLeads,
@@ -1432,7 +1552,7 @@ exports.getSalesPerformance = async (req, res) => {
       (acc, emp) => {
         acc.totalLeadsCreated += emp.totalLeadsCreated;
         acc.leadsContacted += emp.leadsContacted;
-        acc.interestedLeads += emp.interestedLeads;
+        acc.followUpLeads += emp.followUpLeads;
         acc.followUpsCompleted += emp.followUpsCompleted;
         acc.convertedLeads += emp.convertedLeads;
         acc.notConvertedLeads += emp.notConvertedLeads;
@@ -1444,7 +1564,7 @@ exports.getSalesPerformance = async (req, res) => {
         totalSalesEmployees: employees.length,
         totalLeadsCreated: 0,
         leadsContacted: 0,
-        interestedLeads: 0,
+        followUpLeads: 0,
         followUpsCompleted: 0,
         convertedLeads: 0,
         notConvertedLeads: 0,
@@ -1463,7 +1583,17 @@ exports.getSalesPerformance = async (req, res) => {
       success: true,
       summary,
       employees,
-      statusBreakdown: statusAgg.map((s) => ({ status: s._id, count: s.count, value: s.value })),
+      statusBreakdown: (() => {
+        const merged = new Map(LEAD_STATUSES.map((st) => [st, { status: st, count: 0, value: 0 }]));
+        for (const s of statusAgg) {
+          const key = normalizeStatus(s._id);
+          const row = merged.get(key) || { status: key, count: 0, value: 0 };
+          row.count += s.count;
+          row.value += s.value;
+          merged.set(key, row);
+        }
+        return Array.from(merged.values());
+      })(),
       sourceBreakdown: sourceAgg.map((s) => ({ source: s._id || 'Other', count: s.count })),
     });
   } catch (error) {
@@ -1498,7 +1628,11 @@ exports.getSalesEmployeeReport = async (req, res) => {
       assignedTo: employee._id,
       isArchived: false,
     };
-    if (status && status !== 'all') leadMatch.status = status;
+    const reportStatus = parseStatusFilter(status);
+    if (reportStatus.error) {
+      return res.status(400).json({ success: false, message: reportStatus.error });
+    }
+    if (reportStatus.value) leadMatch.status = reportStatus.value;
     if (dateFrom || dateTo) {
       leadMatch.createdAt = {};
       if (dateFrom) leadMatch.createdAt.$gte = new Date(dateFrom);
@@ -1533,10 +1667,11 @@ exports.getSalesEmployeeReport = async (req, res) => {
     let convertedDealValue = 0;
 
     for (const l of leads) {
-      statusCounts[l.status] = (statusCounts[l.status] || 0) + 1;
-      if (l.status !== 'New' || l.lastContactedAt) leadsContacted += 1;
+      const leadStatus = normalizeStatus(l.status);
+      statusCounts[leadStatus] = (statusCounts[leadStatus] || 0) + 1;
+      if (leadStatus !== 'New' || l.lastContactedAt) leadsContacted += 1;
       estimatedDealValue += Number(l.estimatedDealValue || 0);
-      if (l.status === 'Converted') convertedDealValue += Number(l.estimatedDealValue || 0);
+      if (leadStatus === 'Converted') convertedDealValue += Number(l.estimatedDealValue || 0);
     }
 
     const totalLeads = leads.length;
@@ -1549,7 +1684,7 @@ exports.getSalesEmployeeReport = async (req, res) => {
       metrics: {
         totalLeadsCreated: totalLeads,
         leadsContacted,
-        interestedLeads: statusCounts['Interested'] || 0,
+        followUpLeads: statusCounts['Follow-up'] || 0,
         followUpsCompleted,
         convertedLeads,
         notConvertedLeads,

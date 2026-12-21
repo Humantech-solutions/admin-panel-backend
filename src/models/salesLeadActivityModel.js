@@ -29,6 +29,7 @@ const salesLeadActivitySchema = new mongoose.Schema({
     enum: [
       'lead_created',
       'status_change',
+      'lead_reopened',
       'follow_up_note',
       'follow_up_scheduled',
       'follow_up_completed',
