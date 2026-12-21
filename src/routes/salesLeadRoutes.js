@@ -29,6 +29,7 @@ router.post('/', authMiddleware, requireSalesOrAdminAccess, salesLeadController.
 router.get('/:id', authMiddleware, requireSalesOrAdminAccess, salesLeadController.getLeadById);
 router.put('/:id', authMiddleware, requireSalesOrAdminAccess, salesLeadController.updateLead);
 router.patch('/:id/status', authMiddleware, requireSalesOrAdminAccess, salesLeadController.updateLeadStatus);
+router.post('/:id/reopen', authMiddleware, requireAdminAccess, salesLeadController.reopenLead);
 router.post('/:id/activities', authMiddleware, requireSalesOrAdminAccess, salesLeadController.addLeadActivity);
 
 module.exports = router;

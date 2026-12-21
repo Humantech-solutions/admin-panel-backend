@@ -1,15 +1,30 @@
 const mongoose = require('mongoose');
 
+// Five-stage pipeline. Converted / Not Converted are terminal (closed) statuses.
 const LEAD_STATUSES = [
   'New',
   'Contacted',
-  'Interested',
-  'Follow-up Required',
-  'Proposal Sent',
-  'Negotiation',
+  'Follow-up',
   'Converted',
   'Not Converted'
 ];
+
+const TERMINAL_STATUSES = ['Converted', 'Not Converted'];
+const OPEN_STATUSES = LEAD_STATUSES.filter((s) => !TERMINAL_STATUSES.includes(s));
+
+// Legacy (pre five-stage) status -> new status. Used by the startup migration
+// and to defensively normalise any value that still carries an old label.
+const LEGACY_STATUS_MAP = {
+  'Interested': 'Contacted',
+  'Follow-up Required': 'Follow-up',
+  'Proposal Sent': 'Follow-up',
+  'Negotiation': 'Follow-up'
+};
+
+function normalizeLeadStatus(status) {
+  if (LEAD_STATUSES.includes(status)) return status;
+  return LEGACY_STATUS_MAP[status] || status;
+}
 
 const LEAD_SOURCES = [
   'Sales Sourced',
@@ -132,6 +147,10 @@ const salesLeadSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  closedAt: {
+    type: Date,
+    default: null
+  },
   notes: {
     type: String,
     default: ''
@@ -158,6 +177,10 @@ salesLeadSchema.index({ companyId: 1, normalizedPhone: 1, isArchived: 1 });
 salesLeadSchema.index({ companyId: 1, status: 1, isArchived: 1 });
 
 salesLeadSchema.statics.LEAD_STATUSES = LEAD_STATUSES;
+salesLeadSchema.statics.TERMINAL_STATUSES = TERMINAL_STATUSES;
+salesLeadSchema.statics.OPEN_STATUSES = OPEN_STATUSES;
+salesLeadSchema.statics.LEGACY_STATUS_MAP = LEGACY_STATUS_MAP;
+salesLeadSchema.statics.normalizeLeadStatus = normalizeLeadStatus;
 salesLeadSchema.statics.LEAD_SOURCES = LEAD_SOURCES;
 salesLeadSchema.statics.LEAD_PRIORITIES = LEAD_PRIORITIES;
 

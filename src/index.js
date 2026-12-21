@@ -21,6 +21,7 @@ const subscriptionRoutes = require('./routes/subscriptionRoutes');
 const crmLeadRoutes = require('./routes/crmLeadRoutes');
 const salesLeadRoutes = require('./routes/salesLeadRoutes');
 const seedDefaults = require('./utils/seeder');
+const { migrateLeadStatuses } = require('./utils/leadStatusMigration');
 
 // Configure CORS options
 const allowedOrigins = process.env.ALLOWED_ORIGINS
@@ -117,6 +118,7 @@ async function connectDatabase() {
     });
     console.log(`✅ MongoDB connected successfully`);
     await seedDefaults();
+    await migrateLeadStatuses().catch((e) => console.error('Lead status migration error:', e.message));
     const { startPolling } = require('./utils/blogPollingService');
     startPolling();
   } catch (err) {
@@ -129,6 +131,7 @@ async function connectDatabase() {
         });
         console.log('✅ MongoDB connected successfully to fallback local database (sahajCRM)');
         await seedDefaults();
+    await migrateLeadStatuses().catch((e) => console.error('Lead status migration error:', e.message));
         const { startPolling } = require('./utils/blogPollingService');
         startPolling();
       } catch (fallbackErr) {
