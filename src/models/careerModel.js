@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { CATEGORIES, classificationFields } = require('./classificationFields');
 
 const careerSchema = new mongoose.Schema({
   name: {
@@ -8,6 +9,16 @@ const careerSchema = new mongoose.Schema({
   email: {
     type: String,
     required: true
+  },
+  phone: String,
+  subject: String,
+  message: String,
+  category: { type: String, enum: CATEGORIES, default: 'Career' },
+  ...classificationFields(),
+  status: {
+    type: String,
+    enum: ['New', 'Contacted', 'Followup', 'Closed'],
+    default: 'New'
   },
   linkedin: {
     type: String,

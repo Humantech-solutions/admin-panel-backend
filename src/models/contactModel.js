@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { CATEGORIES, classificationFields } = require('./classificationFields');
 
 const contactSchema = new mongoose.Schema({
   name: {
@@ -31,9 +32,10 @@ const contactSchema = new mongoose.Schema({
   },
   category: {
     type: String,
-    enum: ['Industries', 'Solutions', 'Case Study', 'Blog', 'Service', 'Career', 'Client', 'Footer', 'Contact', 'Other'],
+    enum: CATEGORIES,
     default: 'Contact'
   },
+  ...classificationFields(),
   status: {
     type: String,
     enum: ['New', 'Contacted', 'Followup', 'Closed'],

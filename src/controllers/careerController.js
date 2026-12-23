@@ -4,11 +4,12 @@ const { sendEmail } = require('../utils/emailUtil');
 const { resolveCompanyAndWebsite } = require('../utils/resolverUtil');
 const { resolveHierarchyAndScopeFilter } = require('../utils/permissionUtil');
 const { analyzeApplication: analyzeResume, AnalysisError } = require('../services/resumeAnalysisService');
+const { classifyRecord } = require('../services/enquiryClassifier');
 
 // SUBMIT APPLICATION
 exports.submitApplication = async (req, res) => {
   try {
-    const { name, email, linkedin, pageTitle, pageUrl } = req.body;
+    const { name, email, linkedin, pageTitle, pageUrl, phone, subject, message } = req.body;
     
     // Server-side validation
     if (!name || !name.trim()) {
@@ -47,11 +48,19 @@ exports.submitApplication = async (req, res) => {
       pageTitle: pageTitle.trim(),
       pageUrl: pageUrl.trim(),
       resume: resumePath,
+      phone,
+      subject,
+      message,
+      originalCategory: 'Career',
+      originalFormName: 'Career Application',
+      ai: { status: 'pending' },
       companyId: resolved.companyId,
       websiteId: resolved.websiteId
     });
 
     await newApplication.save();
+    // Runs in the background so the applicant is not kept waiting.
+    classifyRecord(Career, newApplication._id);
 
     // 1. Send "Thank You" confirmation email to the applicant (user)
     await sendEmail({

@@ -356,4 +356,4 @@ async function analyzeApplication(application, requestedSlug) {
   return { ...result, availableJobs: listJobs(jobs), autoSelectedJob: !job };
 }
 
-module.exports = { analyzeApplication, analyzeText, findJob, estimateExperience, AnalysisError };
+module.exports = { loadResumeBuffer, extractText, analyzeApplication, analyzeText, findJob, estimateExperience, AnalysisError };
