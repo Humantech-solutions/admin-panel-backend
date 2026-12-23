@@ -4,6 +4,8 @@ const { sendEmail } = require('../utils/emailUtil');
 const { resolveCompanyAndWebsite } = require('../utils/resolverUtil');
 const { resolveHierarchyAndScopeFilter } = require('../utils/permissionUtil');
 const { resolveContactCategory } = require('../utils/categoryUtil');
+const { classifyRecord } = require('../services/enquiryClassifier');
+const { CATEGORIES } = require('../models/classificationFields');
 
 // SUBMIT CONTACT FORM
 exports.submitContact = async (req, res) => {
@@ -21,6 +23,8 @@ exports.submitContact = async (req, res) => {
     const emailFromName = resolved.fromEmailName;
     const contactSmtp = resolved.contactSmtp;
 
+    const formCategory = resolveContactCategory(category, pageUrl);
+
     const newContact = new Contact({
       name,
       email,
@@ -29,12 +33,18 @@ exports.submitContact = async (req, res) => {
       message: message || 'Inquiry submitted from website contact form.',
       pageTitle,
       pageUrl,
-      category: resolveContactCategory(category, pageUrl),
+      // Starts in the tab of the form used; classification may move it.
+      category: formCategory,
+      originalCategory: formCategory,
+      originalFormName: category || undefined,
+      ai: { status: 'pending' },
       companyId: resolved.companyId,
       websiteId: resolved.websiteId
     });
 
     await newContact.save();
+    // Runs in the background so the visitor is not kept waiting.
+    classifyRecord(Contact, newContact._id);
     
     // 1. Send "Thank You" email to the user
     await sendEmail({
@@ -75,7 +85,7 @@ exports.submitContact = async (req, res) => {
     // 2. Trigger automated notification email to admin
     const rawAdminUrl = process.env.ADMIN_URL || 'https://admin.hutechsolutions.ai';
     const adminUrl = rawAdminUrl.replace(/admin\.hutechsolutions\.in/g, 'admin.hutechsolutions.ai');
-    const adminLink = `${adminUrl}/admin/dashboard/contact-form?project=${resolvedProject}${category ? `&category=${encodeURIComponent(category)}` : ""}`;
+    const adminLink = `${adminUrl}/admin/dashboard/contact-form?project=${resolvedProject}`;
     
     await sendEmail({
       to: contactNotificationEmail,
@@ -140,6 +150,33 @@ exports.submitContact = async (req, res) => {
   }
 };
 
+// Shape a job application like a contact row for the inquiry tabs.
+const toInquiryRow = (app) => ({
+  _id: app._id,
+  isCareerApplication: true,
+  name: app.name,
+  email: app.email,
+  phone: app.phone || app.linkedin,
+  linkedin: app.linkedin,
+  subject: app.subject || 'Job Application: ' + (app.pageTitle || 'Careers'),
+  message: app.message || (app.resume ? 'Resume: ' + app.resume : 'Applied via careers page.'),
+  pageTitle: app.pageTitle,
+  pageUrl: app.pageUrl,
+  category: app.category || 'Career',
+  originalCategory: app.originalCategory || 'Career',
+  originalFormName: app.originalFormName || 'Career Application',
+  ai: app.ai,
+  reviewRequired: app.reviewRequired,
+  reviewStatus: app.reviewStatus,
+  categoryCorrectedAt: app.categoryCorrectedAt,
+  status: app.status || 'New',
+  submittedAt: app.appliedAt || app.createdAt,
+  createdAt: app.createdAt,
+  companyId: app.companyId,
+  websiteId: app.websiteId,
+  resume: app.resume
+});
+
 // GET ALL CONTACTS (with strict tenant isolation)
 exports.getAllContacts = async (req, res) => {
   try {
@@ -157,41 +194,28 @@ exports.getAllContacts = async (req, res) => {
       .sort({ submittedAt: -1 })
       .lean();
 
-    // If category is Career and no standard contacts exist, include career applications so users see candidate records
-    if ((!contacts || contacts.length === 0) && category && category.toLowerCase() === 'career') {
-      try {
-        const Career = require('../models/careerModel');
-        const careerFilterRes = await resolveHierarchyAndScopeFilter(req, res);
-        if (careerFilterRes.success) {
-          const apps = await Career.find(careerFilterRes.filter)
-            .populate('companyId', 'name slug')
-            .populate('websiteId', 'name slug url')
-            .sort({ appliedAt: -1 })
-            .lean();
+    // Job applications are listed here too, under their final category. They are
+    // read from their own collection, so nothing is stored twice.
+    const wanted = category ? CATEGORIES.find((c) => c.toLowerCase() === String(category).toLowerCase()) : null;
+    if (!category || wanted) {
+      const clauses = [filter.$or ? { $or: filter.$or } : {}, { type: { $ne: 'brochure' } }];
+      const scope = { ...filter };
+      delete scope.$or;
+      delete scope.category;
+      clauses.push(scope);
+      // Applications saved before classification have no category: they are Career.
+      if (wanted === 'Career') clauses.push({ $or: [{ category: 'Career' }, { category: { $exists: false } }] });
+      else if (wanted) clauses.push({ category: wanted });
 
-          if (apps && apps.length > 0) {
-            contacts = apps.map(app => ({
-              _id: app._id,
-              name: app.name,
-              email: app.email,
-              phone: app.phone || app.linkedin,
-              subject: 'Job Application: ' + (app.pageTitle || 'Careers'),
-              message: app.resume ? 'Resume: ' + app.resume : 'Applied via careers page.',
-              pageTitle: app.pageTitle,
-              pageUrl: app.pageUrl,
-              category: 'Career',
-              status: 'New',
-              submittedAt: app.appliedAt || app.createdAt,
-              createdAt: app.createdAt,
-              companyId: app.companyId,
-              websiteId: app.websiteId,
-              resume: app.resume
-            }));
-          }
-        }
-      } catch (err) {
-        console.warn('Career fallback error:', err.message);
-      }
+      const apps = await Career.find({ $and: clauses })
+        .populate('companyId', 'name slug')
+        .populate('websiteId', 'name slug url')
+        .sort({ appliedAt: -1 })
+        .lean();
+
+      contacts = [...contacts, ...apps.map(toInquiryRow)].sort(
+        (a, b) => new Date(b.submittedAt || b.createdAt).getTime() - new Date(a.submittedAt || a.createdAt).getTime()
+      );
     }
 
     // Include Sales Leads in "All Inquiries" (when no category filter is active)
@@ -199,9 +223,11 @@ exports.getAllContacts = async (req, res) => {
       try {
         const SalesLead = require('../models/salesLeadModel');
         const salesQuery = { isArchived: false };
-        if (filter.companyId) {
-          salesQuery.companyId = filter.companyId;
-        }
+        // The scope filter may express the company inside $or, so read it from the
+        // resolved scope too. Company users are always limited to their own company.
+        const isSuper = ['superadmin', 'super_user', 'super_editor', 'super_viewer'].includes(req.user.role);
+        const salesCompanyId = isSuper ? filterRes.company?._id || filter.companyId : req.user.companyId;
+        if (salesCompanyId) salesQuery.companyId = salesCompanyId;
         const salesLeads = await SalesLead.find(salesQuery)
           .populate('companyId', 'name slug')
           .populate('assignedTo', 'name email')
@@ -252,7 +278,11 @@ exports.getAllContacts = async (req, res) => {
 // GET SINGLE CONTACT
 exports.getContactById = async (req, res) => {
   try {
-    const contact = await Contact.findById(req.params.id).populate('companyId', 'name slug').lean();
+    const filterRes = await resolveHierarchyAndScopeFilter(req, res);
+    if (!filterRes.success) return;
+    const contact = await Contact.findOne({ $and: [{ _id: req.params.id }, filterRes.filter] })
+      .populate('companyId', 'name slug')
+      .lean();
     if (!contact) {
       return res.status(404).json({ success: false, message: "Contact not found" });
     }
@@ -263,18 +293,65 @@ exports.getContactById = async (req, res) => {
   }
 };
 
+// Find a contact or job application, only inside the user's own scope.
+// Returns null after sending a response when there is nothing to work on.
+async function findInScope(req, res) {
+  const filterRes = await resolveHierarchyAndScopeFilter(req, res);
+  if (!filterRes.success) return null;
+  const query = { $and: [{ _id: req.params.id }, filterRes.filter] };
+
+  for (const Model of [Contact, Career]) {
+    const record = await Model.findOne(query).lean();
+    if (record) return { Model, record };
+  }
+  res.status(404).json({ success: false, message: 'Inquiry not found.' });
+  return null;
+}
+
 // UPDATE STATUS
 exports.updateStatus = async (req, res) => {
   try {
     const { status } = req.body;
-    const contact = await Contact.findByIdAndUpdate(
-      req.params.id, 
-      { status }, 
-      { new: true }
+    const found = await findInScope(req, res);
+    if (!found) return;
+    const contact = await found.Model.findByIdAndUpdate(
+      found.record._id,
+      { status },
+      { new: true, runValidators: true }
     );
     res.json({ success: true, contact });
   } catch (error) {
     res.status(500).json({ success: false, message: "Server error updating status" });
+  }
+};
+
+// ADMIN REVIEW: correct the category, or confirm the current one
+exports.updateClassification = async (req, res) => {
+  try {
+    const { category } = req.body || {};
+    if (category !== undefined && !CATEGORIES.includes(category)) {
+      return res.status(400).json({ success: false, message: 'Unknown category.' });
+    }
+
+    const found = await findInScope(req, res);
+    if (!found) return;
+    const { Model, record } = found;
+
+    const update = { reviewRequired: false, reviewStatus: 'Reviewed' };
+    // Confirming also locks the category, so a late AI result cannot move it.
+    update.categoryCorrectedBy = req.user.id;
+    update.categoryCorrectedAt = new Date();
+    if (category) update.category = category;
+    // Older records: remember the form used before the first change.
+    if (!record.originalCategory) {
+      update.originalCategory = record.category || (Model === Career ? 'Career' : 'Contact');
+    }
+
+    const contact = await Model.findByIdAndUpdate(record._id, update, { new: true, runValidators: true }).lean();
+    res.json({ success: true, contact });
+  } catch (error) {
+    console.error('Classification update error:', error);
+    res.status(500).json({ success: false, message: 'Server error updating classification' });
   }
 };
 

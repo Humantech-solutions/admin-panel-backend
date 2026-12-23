@@ -11,6 +11,7 @@ router.post('/submit', contactController.submitContact);
 router.get('/all', authMiddleware, contactController.getAllContacts);
 router.get('/:id', authMiddleware, contactController.getContactById);
 router.patch('/:id/status', authMiddleware, requireEditAccess, contactController.updateStatus);
+router.patch('/:id/classification', authMiddleware, requireEditAccess, contactController.updateClassification);
 router.post('/:id/send-email', authMiddleware, requireEditAccess, contactController.sendContactEmail);
 
 module.exports = router;

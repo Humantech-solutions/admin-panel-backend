@@ -244,6 +244,8 @@
           payload.append('name', extracted.name || 'Applicant');
           payload.append('email', extracted.email);
           payload.append('phone', extracted.phone);
+          payload.append('subject', extracted.subject);
+          payload.append('message', extracted.message);
           payload.append('position', extracted.position || 'General Application');
           payload.append('experience', extracted.experience || 'Not Specified');
           payload.append('websiteSlug', context.websiteSlug);
